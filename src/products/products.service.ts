@@ -104,6 +104,11 @@ export class ProductsService {
             },
             include: {
                 categories: true,
+                // Fotos para miniaturas del inventario y el catalogo PDF
+                product_images: {
+                    orderBy: [{ is_cover: 'desc' }, { position: 'asc' }, { created_at: 'asc' }],
+                    select: { id: true, url: true, attribute_value_id: true, is_cover: true },
+                },
                 stock: {
                     where: { branch_id: { in: user.branchIds } }
                 },

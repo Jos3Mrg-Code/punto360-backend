@@ -223,6 +223,7 @@ model products {
   stock               stock[]
   product_attributes  product_attributes[]
   product_variants    product_variants[]
+  product_images      product_images[]
 
   @@unique([company_id, sku])
 }
@@ -254,6 +255,26 @@ model attribute_values {
   position       Int                        @default(0)
   attribute      product_attributes         @relation(fields: [attribute_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   variant_values variant_attribute_values[]
+  product_images product_images[]
+}
+
+/// Fotos de un producto. Con attribute_value_id (normalmente un color) la foto
+/// representa a todas las variantes con ese valor; sin el, es una foto general.
+model product_images {
+  id                 String            @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  company_id         String            @db.Uuid
+  product_id         String            @db.Uuid
+  attribute_value_id String?           @db.Uuid
+  /// Ruta del archivo dentro del bucket (para poder borrarlo)
+  storage_path       String
+  url                String
+  position           Int               @default(0)
+  is_cover           Boolean           @default(false)
+  created_at         DateTime?         @default(now()) @db.Timestamp(6)
+  products           products          @relation(fields: [product_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  attribute_value    attribute_values? @relation(fields: [attribute_value_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([product_id])
 }
 
 model product_variants {

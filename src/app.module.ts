@@ -36,6 +36,7 @@ import { PrintQueueModule } from './print-queue/print-queue.module';
 import { ExchangesModule } from './exchanges/exchanges.module';
 import { ConsignmentsModule } from './consignments/consignments.module';
 import { QzSignModule } from './qz-sign/qz-sign.module';
+import { ProductImagesModule } from './product-images/product-images.module';
 
 @Module({
   imports: [ScheduleModule.forRoot(), ShopifySyncModule, PrismaModule, AuthModule, SubscriptionModule, UsersModule, CompaniesModule, BranchesModule, ProductsModule, InventoryModule, SalesModule, ExpensesModule, CashModule, ReportsModule,
@@ -55,6 +56,7 @@ import { QzSignModule } from './qz-sign/qz-sign.module';
     ExchangesModule,
     ConsignmentsModule,
     QzSignModule,
+    ProductImagesModule,
   ],
   controllers: [AppController],
   providers: [AppService,

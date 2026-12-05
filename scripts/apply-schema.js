@@ -121,6 +121,25 @@ async function run() {
   await fk("variant_stock_branch_id_fkey",                `ALTER TABLE "variant_stock"            ADD CONSTRAINT "variant_stock_branch_id_fkey"                FOREIGN KEY ("branch_id")          REFERENCES "branches"("id")          ON DELETE CASCADE  ON UPDATE NO ACTION`);
   await fk("sale_items_variant_id_fkey",                  `ALTER TABLE "sale_items"               ADD CONSTRAINT "sale_items_variant_id_fkey"                  FOREIGN KEY ("variant_id")         REFERENCES "product_variants"("id")  ON DELETE SET NULL ON UPDATE NO ACTION`);
 
+  // product_images: fotos del producto, generales o ligadas a un valor de atributo (color)
+  await sql(`
+    CREATE TABLE IF NOT EXISTS "product_images" (
+      "id"                 UUID      NOT NULL DEFAULT uuid_generate_v4(),
+      "company_id"         UUID      NOT NULL,
+      "product_id"         UUID      NOT NULL,
+      "attribute_value_id" UUID,
+      "storage_path"       TEXT      NOT NULL,
+      "url"                TEXT      NOT NULL,
+      "position"           INTEGER   NOT NULL DEFAULT 0,
+      "is_cover"           BOOLEAN   NOT NULL DEFAULT false,
+      "created_at"         TIMESTAMP(6) DEFAULT now(),
+      CONSTRAINT "product_images_pkey" PRIMARY KEY ("id")
+    )
+  `);
+  await sql(`CREATE INDEX IF NOT EXISTS "product_images_product_id_idx" ON "product_images"("product_id")`);
+  await fk("product_images_product_id_fkey",         `ALTER TABLE "product_images" ADD CONSTRAINT "product_images_product_id_fkey"         FOREIGN KEY ("product_id")         REFERENCES "products"("id")         ON DELETE CASCADE  ON UPDATE NO ACTION`);
+  await fk("product_images_attribute_value_id_fkey", `ALTER TABLE "product_images" ADD CONSTRAINT "product_images_attribute_value_id_fkey" FOREIGN KEY ("attribute_value_id") REFERENCES "attribute_values"("id") ON DELETE SET NULL ON UPDATE NO ACTION`);
+
   // api_keys
   await sql(`
     CREATE TABLE IF NOT EXISTS "api_keys" (
