@@ -2,8 +2,9 @@ import { Injectable, BadRequestException, NotFoundException } from '@nestjs/comm
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateSaleDto, HoldSaleDto, CompleteSaleDto, SalePaymentDto } from './dto/create-sale.dto';
 import type { ActiveUserData } from '../auth/interfaces/active-user-data.interface';
+import { STORE_CREDIT, useStoreCredit, addStoreCredit } from '../customers/customer-credit';
 
-const SPLITTABLE_METHODS = ['CASH', 'CARD', 'TRANSFER'];
+const SPLITTABLE_METHODS = ['CASH', 'CARD', 'TRANSFER', STORE_CREDIT];
 
 @Injectable()
 export class SalesService {
@@ -13,12 +14,16 @@ export class SalesService {
      * Resuelve cómo se pagó la venta: un solo método (lo normal) o un pago
      * mixto (varios métodos que deben sumar el total). CREDIT no se mezcla
      * — una venta a crédito compromete el total completo con el cliente,
-     * eso es lo que usa el cálculo de saldo de cartera.
+     * eso es lo que usa el cálculo de saldo de cartera. STORE_CREDIT (saldo a
+     * favor del cliente) sí se mezcla: lo que no cubra el saldo se paga aparte.
      */
     private resolvePayments(dto: { paymentMethod: string; total: number; payments?: SalePaymentDto[] }) {
         if (dto.payments && dto.payments.length > 0) {
             if (dto.payments.some(p => !SPLITTABLE_METHODS.includes(p.method))) {
                 throw new BadRequestException(`Un pago mixto solo admite ${SPLITTABLE_METHODS.join(', ')}.`);
+            }
+            if (dto.payments.some(p => p.amount < 0)) {
+                throw new BadRequestException('Los valores de un pago mixto no pueden ser negativos.');
             }
             const sum = dto.payments.reduce((s, p) => s + p.amount, 0);
             if (Math.abs(sum - dto.total) > 0.5) {
@@ -44,6 +49,34 @@ export class SalesService {
      * vendiendo al mismo tiempo se serializan y nunca reciben el mismo número.
      * Solo se llama al cobrar: una factura pausada que se descarta no gasta consecutivo.
      */
+    /**
+     * Si la venta se paga (toda o en parte) con saldo a favor, lo descuenta del
+     * cliente dentro de la misma transaccion. No pasa por caja: ese dinero ya
+     * habia entrado cuando se hizo la venta original.
+     */
+    private async chargeStoreCredit(
+        tx: any,
+        rows: { method: string; amount: number }[],
+        customerId: string | undefined,
+        sale: { id: string; sale_number: number | null },
+        user: ActiveUserData,
+        branchId: string,
+    ) {
+        const amount = rows.filter(r => r.method === STORE_CREDIT).reduce((s, r) => s + r.amount, 0);
+        if (amount <= 0) return;
+        if (!customerId) throw new BadRequestException('Para pagar con saldo a favor hay que seleccionar el cliente.');
+        await useStoreCredit(tx, {
+            customerId,
+            companyId: user.companyId,
+            branchId,
+            userId: user.sub,
+            amount,
+            reason: `Pago factura #${sale.sale_number ?? ''}`.trim(),
+            referenceId: sale.id,
+            referenceType: 'SALE',
+        });
+    }
+
     private async nextSaleNumber(tx: any, companyId: string): Promise<number> {
         const rows = await tx.$queryRaw<{ last_sale_number: number }[]>`
             UPDATE companies
@@ -97,6 +130,7 @@ export class SalesService {
             await tx.sale_payments.createMany({
                 data: paymentRows.map(p => ({ sale_id: sale.id, method: p.method, amount: p.amount })),
             });
+            await this.chargeStoreCredit(tx, paymentRows, dto.customerId, sale, user, branchId);
 
             // 2. Procesar cada item, registrar en sale_items y descontar stock
             for (const item of dto.items) {
@@ -408,6 +442,7 @@ export class SalesService {
             await tx.sale_payments.createMany({
                 data: paymentRows.map(p => ({ sale_id: sale.id, method: p.method, amount: p.amount })),
             });
+            await this.chargeStoreCredit(tx, paymentRows, dto.customerId, { id: sale.id, sale_number: saleNumber }, user, branchId);
 
             return tx.sales.update({
                 where: { id: saleId },
@@ -494,6 +529,24 @@ export class SalesService {
                         reason: 'Anulación de Venta',
                         reference_id: sale.id
                     }
+                });
+            }
+
+            // 3. Si se pago con saldo a favor, se le devuelve al cliente
+            const used = await tx.customer_credits.findMany({
+                where: { reference_type: 'SALE', reference_id: sale.id, type: 'DEBIT' },
+                select: { customer_id: true, amount: true },
+            });
+            for (const u of used) {
+                await addStoreCredit(tx, {
+                    customerId: u.customer_id,
+                    companyId: user.companyId,
+                    branchId,
+                    userId: user.sub,
+                    amount: Number(u.amount),
+                    reason: `Anulación factura #${sale.sale_number ?? ''}`.trim(),
+                    referenceId: sale.id,
+                    referenceType: 'SALE_CANCEL',
                 });
             }
 

@@ -2,6 +2,7 @@ import { Injectable, BadRequestException, OnModuleInit, Logger, InternalServerEr
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateExchangeDto } from './dto/create-exchange.dto';
 import type { ActiveUserData } from '../auth/interfaces/active-user-data.interface';
+import { STORE_CREDIT, addStoreCredit, useStoreCredit } from '../customers/customer-credit';
 
 @Injectable()
 export class ExchangesService implements OnModuleInit {
@@ -34,11 +35,19 @@ export class ExchangesService implements OnModuleInit {
     await this.prisma.$executeRawUnsafe(
       `ALTER TABLE exchanges ADD COLUMN IF NOT EXISTS returned_product_name TEXT`
     );
+    await this.prisma.$executeRawUnsafe(
+      `ALTER TABLE exchanges ADD COLUMN IF NOT EXISTS customer_id UUID`
+    );
   }
 
   async createExchange(dto: CreateExchangeDto, user: ActiveUserData) {
     const branchId = user.branchIds?.[0];
     if (!branchId) throw new BadRequestException('Sin sucursal asignada.');
+
+    const toStoreCredit = dto.paymentMethod === STORE_CREDIT;
+    if (toStoreCredit && !dto.customerId) {
+      throw new BadRequestException('Selecciona el cliente al que se le carga el saldo a favor.');
+    }
 
     try {
     return await this.prisma.$transaction(async (tx) => {
@@ -93,16 +102,21 @@ export class ExchangesService implements OnModuleInit {
       const newPrice = isRefundOnly ? 0 : (dto.newPrice ?? 0);
       const difference = newPrice - dto.returnedPrice;
 
+      const retProduct = !dto.isExternalReturn && dto.returnedProductId
+        ? await tx.products.findUnique({ where: { id: dto.returnedProductId }, select: { name: true } })
+        : null;
+      const retName = dto.isExternalReturn
+        ? (dto.returnedProductName ?? 'Producto externo')
+        : (retProduct?.name ?? 'producto');
+
       // ── Registrar movimiento en caja abierta ─────────────────────────────────
-      if (difference !== 0) {
+      // Con saldo a favor no se mueve dinero: queda en la cuenta del cliente.
+      if (difference !== 0 && !toStoreCredit) {
         const openCaja = await tx.cash_registers.findFirst({
           where: { branch_id: branchId, company_id: user.companyId, status: 'OPEN' },
           select: { id: true },
         });
         if (openCaja) {
-          const retName = dto.isExternalReturn
-            ? (dto.returnedProductName ?? 'Producto externo')
-            : 'producto';
           await tx.cash_movements.create({
             data: {
               cash_register_id: openCaja.id,
@@ -120,7 +134,7 @@ export class ExchangesService implements OnModuleInit {
       }
 
       // ── Crear registro de cambio / devolución ─────────────────────────────────
-      return tx.exchanges.create({
+      const record = await tx.exchanges.create({
         data: {
           company_id: user.companyId,
           branch_id: branchId,
@@ -135,14 +149,37 @@ export class ExchangesService implements OnModuleInit {
           new_quantity: isRefundOnly ? 0 : (dto.newQuantity ?? 1),
           new_price: newPrice,
           difference,
-          payment_method: dto.paymentMethod ?? null,
+          payment_method: difference !== 0 ? (dto.paymentMethod ?? null) : null,
+          customer_id: dto.customerId ?? null,
           notes: dto.notes ?? null,
         },
       });
+
+      // ── Saldo a favor ─────────────────────────────────────────────────────────
+      // difference < 0: la tienda le debe al cliente → se le abona como saldo.
+      // difference > 0: el cliente paga la diferencia con el saldo que ya tenía.
+      if (toStoreCredit && difference !== 0) {
+        const movement = {
+          customerId: dto.customerId!,
+          companyId: user.companyId,
+          branchId,
+          userId: user.sub,
+          amount: Math.abs(difference),
+          referenceId: record.id,
+          referenceType: 'EXCHANGE' as const,
+        };
+        if (difference < 0) {
+          await addStoreCredit(tx, { ...movement, reason: isRefundOnly ? `Devolución - ${retName}` : `Diferencia de cambio - ${retName}` });
+        } else {
+          await useStoreCredit(tx, { ...movement, reason: `Pago diferencia de cambio - ${retName}` });
+        }
+      }
+
+      return record;
     });
     } catch (err: any) {
       this.logger.error('createExchange failed', err?.message ?? err, err?.stack);
-      if (err instanceof BadRequestException) throw err;
+      if (err instanceof BadRequestException || err?.status === 404) throw err;
       throw new InternalServerErrorException(err?.message ?? 'Error interno al registrar el cambio');
     }
   }
@@ -168,8 +205,9 @@ export class ExchangesService implements OnModuleInit {
     ].filter(Boolean) as string[])];
 
     const userIds = [...new Set(exchanges.map(e => e.user_id).filter(Boolean) as string[])];
+    const customerIds = [...new Set(exchanges.map(e => e.customer_id).filter(Boolean) as string[])];
 
-    const [products, variants, users] = await Promise.all([
+    const [products, variants, users, customers] = await Promise.all([
       productIds.length > 0
         ? this.prisma.products.findMany({ where: { id: { in: productIds } }, select: { id: true, name: true, sku: true } })
         : Promise.resolve([]),
@@ -182,6 +220,9 @@ export class ExchangesService implements OnModuleInit {
       userIds.length > 0
         ? this.prisma.users.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } })
         : Promise.resolve([]),
+      customerIds.length > 0
+        ? this.prisma.customers.findMany({ where: { id: { in: customerIds } }, select: { id: true, name: true } })
+        : Promise.resolve([]),
     ]);
 
     const productMap = new Map(products.map(p => [p.id, p] as const));
@@ -192,6 +233,7 @@ export class ExchangesService implements OnModuleInit {
       ] as const),
     );
     const userMap = new Map(users.map(u => [u.id, u] as const));
+    const customerMap = new Map(customers.map(c => [c.id, c] as const));
 
     return exchanges.map(e => ({
       ...e,
@@ -201,6 +243,7 @@ export class ExchangesService implements OnModuleInit {
       newProduct: e.new_product_id ? (productMap.get(e.new_product_id) ?? null) : null,
       newVariant: e.new_variant_id ? (variantMap.get(e.new_variant_id) ?? null) : null,
       cashier: e.user_id ? (userMap.get(e.user_id) ?? null) : null,
+      customer: e.customer_id ? (customerMap.get(e.customer_id) ?? null) : null,
     }));
   }
 }

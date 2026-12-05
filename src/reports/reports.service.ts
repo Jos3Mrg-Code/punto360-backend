@@ -156,7 +156,7 @@ export class ReportsService {
       select: { method: true, amount: true },
     });
     const map = new Map<string, { method: string; total: number; count: number }>();
-    const labels: Record<string, string> = { CASH: 'Efectivo', CARD: 'Tarjeta', TRANSFER: 'Transferencia', CREDIT: 'Crédito' };
+    const labels: Record<string, string> = { CASH: 'Efectivo', CARD: 'Tarjeta', TRANSFER: 'Transferencia', CREDIT: 'Crédito', STORE_CREDIT: 'Saldo a favor' };
     payments.forEach(p => {
       const m = p.method || 'CASH';
       const e = map.get(m) || { method: labels[m] || m, total: 0, count: 0 };

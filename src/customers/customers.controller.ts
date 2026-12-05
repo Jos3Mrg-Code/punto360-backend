@@ -33,6 +33,11 @@ export class CustomersController {
         return this.customersService.getPayments(id, user);
     }
 
+    @Get(':id/store-credits')
+    getStoreCredits(@Param('id') id: string, @ActiveUser() user: ActiveUserData) {
+        return this.customersService.getStoreCredits(id, user);
+    }
+
     @Post()
     create(@Body() dto: CreateCustomerDto, @ActiveUser() user: ActiveUserData) {
         return this.customersService.create(dto, user);

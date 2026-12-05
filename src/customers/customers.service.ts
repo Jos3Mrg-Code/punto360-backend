@@ -18,6 +18,9 @@ export class CustomersService {
                 customer_payments: {
                     select: { amount: true, created_at: true },
                 },
+                customer_credits: {
+                    select: { type: true, amount: true },
+                },
             },
             orderBy: { name: 'asc' },
         });
@@ -39,6 +42,9 @@ export class CustomersService {
                 totalCredit,
                 totalPaid,
                 balance: totalCredit - totalPaid,
+                storeCredit: c.customer_credits.reduce(
+                    (sum, m) => sum + (m.type === 'CREDIT' ? Number(m.amount) : -Number(m.amount)), 0,
+                ),
                 invoiceCount: c.sales.length,
                 lastActivity: sorted[0]?.created_at ?? null,
             };
@@ -85,6 +91,25 @@ export class CustomersService {
             include: { users: { select: { name: true } } },
             orderBy: { created_at: 'desc' },
         });
+    }
+
+    /** Movimientos de saldo a favor del cliente, mas recientes primero */
+    async getStoreCredits(customerId: string, user: ActiveUserData) {
+        const customer = await this.prisma.customers.findFirst({
+            where: { id: customerId, company_id: user.companyId },
+            select: { id: true },
+        });
+        if (!customer) throw new NotFoundException('Cliente no encontrado');
+        const rows = await this.prisma.customer_credits.findMany({
+            where: { customer_id: customerId },
+            orderBy: { created_at: 'desc' },
+        });
+        const userIds = [...new Set(rows.map(r => r.user_id).filter(Boolean) as string[])];
+        const users = userIds.length
+            ? await this.prisma.users.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } })
+            : [];
+        const userMap = new Map(users.map(u => [u.id, u.name] as const));
+        return rows.map(r => ({ ...r, amount: Number(r.amount), userName: r.user_id ? userMap.get(r.user_id) ?? null : null }));
     }
 
     async getAllPayments(user: ActiveUserData) {

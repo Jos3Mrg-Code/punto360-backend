@@ -211,6 +211,27 @@ async function run() {
   await sql(`CREATE INDEX IF NOT EXISTS "supplier_credits_supplier_id_idx" ON "supplier_credits"("supplier_id")`);
   await fk("supplier_credits_supplier_id_fkey", `ALTER TABLE "supplier_credits" ADD CONSTRAINT "supplier_credits_supplier_id_fkey" FOREIGN KEY ("supplier_id") REFERENCES "suppliers"("id") ON DELETE CASCADE ON UPDATE NO ACTION`);
 
+  // customer_credits: saldo a favor por cliente (ledger)
+  await sql(`
+    CREATE TABLE IF NOT EXISTS "customer_credits" (
+      "id"             UUID          NOT NULL DEFAULT uuid_generate_v4(),
+      "company_id"     UUID          NOT NULL,
+      "customer_id"    UUID          NOT NULL,
+      "branch_id"      UUID,
+      "user_id"        UUID,
+      "type"           TEXT          NOT NULL,
+      "amount"         DECIMAL(12,2) NOT NULL,
+      "reason"         TEXT          NOT NULL,
+      "reference_id"   UUID,
+      "reference_type" TEXT,
+      "created_at"     TIMESTAMP(6)           DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "customer_credits_pkey" PRIMARY KEY ("id")
+    )
+  `);
+  await sql(`CREATE INDEX IF NOT EXISTS "customer_credits_customer_id_idx" ON "customer_credits"("customer_id")`);
+  await fk("customer_credits_customer_id_fkey", `ALTER TABLE "customer_credits" ADD CONSTRAINT "customer_credits_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "customers"("id") ON DELETE CASCADE ON UPDATE NO ACTION`);
+  await sql(`ALTER TABLE IF EXISTS "exchanges" ADD COLUMN IF NOT EXISTS "customer_id" UUID`);
+
   // Facturas por pagar históricas (no afectan inventario)
   await sql(`ALTER TABLE "purchases" ADD COLUMN IF NOT EXISTS "affects_inventory" BOOLEAN NOT NULL DEFAULT true`);
   await sql(`ALTER TABLE "purchases" ADD COLUMN IF NOT EXISTS "invoice_number" TEXT`);

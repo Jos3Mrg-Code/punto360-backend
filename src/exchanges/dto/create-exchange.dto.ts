@@ -39,9 +39,15 @@ export class CreateExchangeDto {
   @IsNumber()
   newPrice?: number;
 
+  /** CASH | CARD | TRANSFER | STORE_CREDIT (saldo a favor del cliente) */
   @IsOptional()
   @IsString()
   paymentMethod?: string;
+
+  /** Obligatorio cuando paymentMethod es STORE_CREDIT */
+  @IsOptional()
+  @IsUUID()
+  customerId?: string;
 
   @IsOptional()
   @IsString()
