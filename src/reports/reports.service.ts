@@ -39,6 +39,7 @@ export class ReportsService {
         sale_items: {
           include: {
             products: { select: { cost_price: true } },
+            variants: { select: { cost_price: true } },
           },
         },
       },
@@ -50,7 +51,8 @@ export class ReportsService {
     for (const sale of sales) {
       totalRevenue += Number(sale.total);
       for (const item of sale.sale_items) {
-        const cost = Number(item.products?.cost_price || 0);
+        // Mismo costo que la pestaña Ganancias: el de la variante si la venta la tiene
+        const cost = Number(item.variants?.cost_price ?? item.products?.cost_price ?? 0);
         totalCost += cost * Number(item.quantity || 0);
       }
     }
@@ -283,5 +285,117 @@ export class ReportsService {
     });
 
     return Array.from(categoryMap.values());
+  }
+
+  /**
+   * Ganancia por categoría, producto y variante en un rango.
+   * El costo es el costo actual de la variante (o del producto si no tiene
+   * variantes): las ventas no guardan el costo del momento.
+   */
+  async getProfitBreakdown(startDate: string, endDate: string, user: ActiveUserData) {
+    if (!user.branchIds || user.branchIds.length === 0) throw new BadRequestException('Sin sucursales asignadas.');
+    const { start, end } = this.parseDates(startDate, endDate);
+
+    const items = await this.prisma.sale_items.findMany({
+      where: {
+        sales: {
+          company_id: user.companyId,
+          branch_id: { in: user.branchIds },
+          created_at: { gte: start, lte: end },
+          status: 'PAID',
+        },
+      },
+      select: {
+        product_id: true,
+        variant_id: true,
+        quantity: true,
+        subtotal: true,
+        products: {
+          select: {
+            name: true, sku: true, cost_price: true, category_id: true,
+            categories: { select: { name: true } },
+          },
+        },
+        variants: {
+          select: {
+            sku: true, cost_price: true,
+            values: {
+              orderBy: { attribute_value: { attribute: { position: 'asc' } } },
+              select: { attribute_value: { select: { value: true } } },
+            },
+          },
+        },
+      },
+    });
+
+    type Totals = { quantity: number; revenue: number; cost: number };
+    const add = (t: Totals, qty: number, revenue: number, cost: number) => {
+      t.quantity += qty; t.revenue += revenue; t.cost += cost;
+    };
+    const finish = <T extends Totals>(t: T) => ({
+      ...t,
+      profit: t.revenue - t.cost,
+      margin: t.revenue > 0 ? ((t.revenue - t.cost) / t.revenue) * 100 : 0,
+    });
+
+    const products = new Map<string, Totals & {
+      id: string; name: string; sku: string; categoryId: string | null; category: string;
+      variants: Map<string, Totals & { id: string; label: string; sku: string }>;
+    }>();
+
+    for (const item of items) {
+      if (!item.product_id || !item.products) continue;
+      const qty = Number(item.quantity || 0);
+      const revenue = Number(item.subtotal || 0);
+      const unitCost = Number(item.variants?.cost_price ?? item.products.cost_price ?? 0);
+      const cost = unitCost * qty;
+
+      let p = products.get(item.product_id);
+      if (!p) {
+        p = {
+          id: item.product_id, name: item.products.name, sku: item.products.sku,
+          categoryId: item.products.category_id ?? null,
+          category: item.products.categories?.name || 'Sin categoría',
+          quantity: 0, revenue: 0, cost: 0, variants: new Map(),
+        };
+        products.set(item.product_id, p);
+      }
+      add(p, qty, revenue, cost);
+
+      if (item.variant_id && item.variants) {
+        let v = p.variants.get(item.variant_id);
+        if (!v) {
+          v = {
+            id: item.variant_id,
+            label: item.variants.values.map(x => x.attribute_value.value).join(' / ') || item.variants.sku,
+            sku: item.variants.sku,
+            quantity: 0, revenue: 0, cost: 0,
+          };
+          p.variants.set(item.variant_id, v);
+        }
+        add(v, qty, revenue, cost);
+      }
+    }
+
+    const productList = [...products.values()]
+      .map(({ variants, ...p }) => ({
+        ...finish(p),
+        variants: [...variants.values()].map(finish).sort((a, b) => b.profit - a.profit),
+      }))
+      .sort((a, b) => b.profit - a.profit);
+
+    const categories = new Map<string, Totals & { id: string | null; name: string; productCount: number }>();
+    for (const p of productList) {
+      const key = p.categoryId ?? 'none';
+      const c = categories.get(key) ?? { id: p.categoryId, name: p.category, quantity: 0, revenue: 0, cost: 0, productCount: 0 };
+      add(c, p.quantity, p.revenue, p.cost);
+      c.productCount += 1;
+      categories.set(key, c);
+    }
+
+    const categoryList = [...categories.values()].map(finish).sort((a, b) => b.profit - a.profit);
+    const total = finish(categoryList.reduce<Totals>((t, c) => { add(t, c.quantity, c.revenue, c.cost); return t; }, { quantity: 0, revenue: 0, cost: 0 }));
+
+    return { total, categories: categoryList, products: productList };
   }
 }

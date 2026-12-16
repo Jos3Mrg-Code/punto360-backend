@@ -51,6 +51,12 @@ export class ReportsController {
     return this.reportsService.getCategoryStats(startDate, endDate, user);
   }
 
+  @Get('profit-breakdown')
+  @Permissions('reports.view')
+  getProfitBreakdown(@Query('startDate') s: string, @Query('endDate') e: string, @ActiveUser() user: ActiveUserData) {
+    return this.reportsService.getProfitBreakdown(s, e, user);
+  }
+
   @Get('payment-methods')
   @Permissions('reports.view')
   getPaymentMethods(@Query('startDate') s: string, @Query('endDate') e: string, @ActiveUser() user: ActiveUserData) {
