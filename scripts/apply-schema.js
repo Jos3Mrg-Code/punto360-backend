@@ -232,6 +232,43 @@ async function run() {
   await fk("customer_credits_customer_id_fkey", `ALTER TABLE "customer_credits" ADD CONSTRAINT "customer_credits_customer_id_fkey" FOREIGN KEY ("customer_id") REFERENCES "customers"("id") ON DELETE CASCADE ON UPDATE NO ACTION`);
   await sql(`ALTER TABLE IF EXISTS "exchanges" ADD COLUMN IF NOT EXISTS "customer_id" UUID`);
 
+  // Suministros de uso interno y sus compras (gasto desde caja o cartera)
+  await sql(`
+    CREATE TABLE IF NOT EXISTS "supplies" (
+      "id"         UUID          NOT NULL DEFAULT uuid_generate_v4(),
+      "company_id" UUID          NOT NULL,
+      "name"       TEXT          NOT NULL,
+      "unit"       TEXT,
+      "last_cost"  DECIMAL(12,2),
+      "is_active"  BOOLEAN       NOT NULL DEFAULT true,
+      "created_at" TIMESTAMP(6)           DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "supplies_pkey" PRIMARY KEY ("id")
+    )
+  `);
+  await sql(`CREATE INDEX IF NOT EXISTS "supplies_company_id_idx" ON "supplies"("company_id")`);
+  await sql(`
+    CREATE TABLE IF NOT EXISTS "supply_purchases" (
+      "id"               UUID          NOT NULL DEFAULT uuid_generate_v4(),
+      "company_id"       UUID          NOT NULL,
+      "branch_id"        UUID,
+      "supply_id"        UUID          NOT NULL,
+      "user_id"          UUID,
+      "quantity"         DECIMAL(12,2) NOT NULL,
+      "unit_cost"        DECIMAL(12,2) NOT NULL,
+      "total"            DECIMAL(12,2) NOT NULL,
+      "payment_source"   TEXT          NOT NULL,
+      "payment_method"   TEXT,
+      "cash_register_id" UUID,
+      "notes"            TEXT,
+      "status"           TEXT          NOT NULL DEFAULT 'ACTIVE',
+      "created_at"       TIMESTAMP(6)           DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "supply_purchases_pkey" PRIMARY KEY ("id")
+    )
+  `);
+  await sql(`CREATE INDEX IF NOT EXISTS "supply_purchases_company_id_created_at_idx" ON "supply_purchases"("company_id", "created_at")`);
+  await sql(`CREATE INDEX IF NOT EXISTS "supply_purchases_supply_id_idx" ON "supply_purchases"("supply_id")`);
+  await fk("supply_purchases_supply_id_fkey", `ALTER TABLE "supply_purchases" ADD CONSTRAINT "supply_purchases_supply_id_fkey" FOREIGN KEY ("supply_id") REFERENCES "supplies"("id") ON DELETE CASCADE ON UPDATE NO ACTION`);
+
   // Facturas por pagar históricas (no afectan inventario)
   await sql(`ALTER TABLE "purchases" ADD COLUMN IF NOT EXISTS "affects_inventory" BOOLEAN NOT NULL DEFAULT true`);
   await sql(`ALTER TABLE "purchases" ADD COLUMN IF NOT EXISTS "invoice_number" TEXT`);

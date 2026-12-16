@@ -30,6 +30,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { SuperAdminModule } from './superadmin/superadmin.module';
 import { CustomersModule } from './customers/customers.module';
 import { CarteraModule } from './cartera/cartera.module';
+import { SuppliesModule } from './supplies/supplies.module';
 import { PublicApiModule } from './public-api/public-api.module';
 import { ShopifyOAuthModule } from './shopify-oauth/shopify-oauth.module';
 import { PrintQueueModule } from './print-queue/print-queue.module';
@@ -50,6 +51,7 @@ import { ProductImagesModule } from './product-images/product-images.module';
     SuperAdminModule,
     CustomersModule,
     CarteraModule,
+    SuppliesModule,
     PublicApiModule,
     ShopifyOAuthModule,
     PrintQueueModule,
