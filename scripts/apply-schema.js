@@ -139,6 +139,8 @@ async function run() {
   await sql(`CREATE INDEX IF NOT EXISTS "product_images_product_id_idx" ON "product_images"("product_id")`);
   await fk("product_images_product_id_fkey",         `ALTER TABLE "product_images" ADD CONSTRAINT "product_images_product_id_fkey"         FOREIGN KEY ("product_id")         REFERENCES "products"("id")         ON DELETE CASCADE  ON UPDATE NO ACTION`);
   await fk("product_images_attribute_value_id_fkey", `ALTER TABLE "product_images" ADD CONSTRAINT "product_images_attribute_value_id_fkey" FOREIGN KEY ("attribute_value_id") REFERENCES "attribute_values"("id") ON DELETE SET NULL ON UPDATE NO ACTION`);
+  // Id de la foto en Shopify: permite subir solo las nuevas, reordenar/reasignar y borrar las quitadas
+  await sql(`ALTER TABLE "product_images" ADD COLUMN IF NOT EXISTS "shopify_image_id" TEXT`);
 
   // api_keys
   await sql(`

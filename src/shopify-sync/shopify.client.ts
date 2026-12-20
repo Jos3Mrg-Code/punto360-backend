@@ -133,4 +133,49 @@ export class ShopifyClient {
       body: { inventory_item: { id: inventoryItemId, cost: String(cost) } },
     });
   }
+
+  /** Fotos de un producto en Shopify (id, posición, src y variantes enlazadas) */
+  async getProductImages(cfg: ShopifyConfig, productId: number): Promise<ShopifyImage[]> {
+    const data: any = await this.request(cfg, `products/${productId}/images.json?fields=id,position,src,variant_ids`);
+    return data.images ?? [];
+  }
+
+  /**
+   * Shopify descarga la foto desde `src` (el bucket de Supabase es público).
+   * Devuelve el id de la foto creada.
+   */
+  async createProductImage(
+    cfg: ShopifyConfig,
+    productId: number,
+    image: { src: string; position: number; variant_ids: number[]; alt: string },
+  ): Promise<number> {
+    const data: any = await this.request(cfg, `products/${productId}/images.json`, {
+      method: 'POST',
+      body: { image },
+    });
+    return data.image.id;
+  }
+
+  async updateProductImage(
+    cfg: ShopifyConfig,
+    productId: number,
+    imageId: number,
+    image: { position: number; variant_ids: number[] },
+  ) {
+    await this.request(cfg, `products/${productId}/images/${imageId}.json`, {
+      method: 'PUT',
+      body: { image: { id: imageId, ...image } },
+    });
+  }
+
+  async deleteProductImage(cfg: ShopifyConfig, productId: number, imageId: number) {
+    await this.request(cfg, `products/${productId}/images/${imageId}.json`, { method: 'DELETE' });
+  }
+}
+
+export interface ShopifyImage {
+  id: number;
+  position: number;
+  src: string;
+  variant_ids: number[];
 }

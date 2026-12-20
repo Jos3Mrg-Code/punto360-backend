@@ -1,6 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { ShopifyClient, shopifyConfigFromCompany, ShopifyConfig } from './shopify.client';
+import { ShopifyClient, shopifyConfigFromCompany, ShopifyConfig, ShopifyImage } from './shopify.client';
+
+/**
+ * Las fotos se guardan en Supabase con nombre UUID (`<uuid>.jpg`) y Shopify conserva ese
+ * nombre en la URL de su CDN. Así se reconoce una foto subida por PUNTO 360: solo esas se
+ * borran de Shopify; las que la tienda haya subido a mano no se tocan.
+ */
+const OWN_IMAGE_RE = /\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[^/]*\.(jpe?g|png|webp)/i;
 
 type QueueRow = {
   id: string;
@@ -13,6 +20,9 @@ type QueueRow = {
 @Injectable()
 export class ShopifySyncService {
   private readonly logger = new Logger(ShopifySyncService.name);
+
+  /** Productos cuyas fotos se están sincronizando: la cola y el cron de 10 min no deben subirlas dos veces */
+  private imagesInProgress = new Set<string>();
 
   constructor(
     private prisma: PrismaService,
@@ -135,6 +145,7 @@ export class ShopifySyncService {
     if (known) {
       await this.shopify.setProductStatus(cfg, index.get(known)!.productId, 'active');
       await this.syncStockOf(cfg, p, index);
+      await this.syncImagesFromIndex(cfg, p, index);
       return;
     }
 
@@ -153,6 +164,11 @@ export class ShopifySyncService {
       await this.shopify.setInventory(cfg, sv.inventory_item_id, match?.stock ?? 0);
       if (match?.cost) await this.shopify.setInventoryItemCost(cfg, sv.inventory_item_id, match.cost);
     }
+
+    const variantIds = new Map<string, number>(
+      (created.product?.variants ?? []).map((sv: any) => [sv.sku, sv.id] as [string, number]),
+    );
+    await this.syncImages(cfg, p, created.product.id, variantIds);
   }
 
   /** Pasa el producto a borrador: conserva fotos, SEO e historial de pedidos */
@@ -168,7 +184,7 @@ export class ShopifySyncService {
     await this.shopify.setProductStatus(cfg, index.get(found)!.productId, 'draft');
   }
 
-  /** Actualiza en Shopify el stock, precio y costo de cada variante publicada */
+  /** Actualiza en Shopify el stock, precio, costo y fotos de cada producto publicado */
   async syncStock(cfg: ShopifyConfig) {
     const products = await this.prisma.products.findMany({
       where: { company_id: cfg.companyId, is_active: true, is_published: true },
@@ -181,7 +197,14 @@ export class ShopifySyncService {
 
     for (const { id } of products) {
       const p = await this.loadProduct(id);
-      if (p) updated += await this.syncStockOf(cfg, p, index);
+      if (!p) continue;
+      updated += await this.syncStockOf(cfg, p, index);
+      // Una foto que falla no debe frenar el stock de los demás productos
+      try {
+        await this.syncImagesFromIndex(cfg, p, index);
+      } catch (e: any) {
+        this.logger.error(`Fotos del producto ${p.id}: ${String(e?.message ?? e).slice(0, 300)}`);
+      }
     }
 
     return { checked: products.length, updated };
@@ -202,6 +225,96 @@ export class ShopifySyncService {
       n++;
     }
     return n;
+  }
+
+  /** Sincroniza las fotos de un producto ya publicado, ubicándolo por el SKU de sus variantes */
+  private async syncImagesFromIndex(cfg: ShopifyConfig, p: any, index: Map<string, any>) {
+    const skus: string[] = p.has_variants ? p.variants.map((v: any) => v.sku) : [p.sku];
+    const found = skus.find((s) => index.has(s));
+    if (!found) return;
+    const variantIds = new Map<string, number>();
+    for (const s of skus) {
+      const e = index.get(s);
+      if (e) variantIds.set(s, e.variantId);
+    }
+    await this.syncImages(cfg, p, index.get(found)!.productId, variantIds);
+  }
+
+  /**
+   * Deja las fotos del producto en Shopify igual que en PUNTO 360:
+   * - Sube las nuevas (portada primero, luego en el orden del inventario).
+   * - En PUNTO 360 una foto se asigna a un valor de atributo (p. ej. color "fucsia") y en
+   *   Shopify cada variante admite una sola foto: la primera foto de cada valor se enlaza a
+   *   todas las variantes que lo tienen.
+   * - Reordena o re-enlaza las que cambiaron y borra de Shopify las que se quitaron.
+   */
+  private async syncImages(cfg: ShopifyConfig, p: any, shopifyProductId: number, variantIds: Map<string, number>) {
+    if (this.imagesInProgress.has(p.id)) return;
+    this.imagesInProgress.add(p.id);
+    try {
+      const local = await this.prisma.product_images.findMany({
+        where: { product_id: p.id },
+        orderBy: [{ is_cover: 'desc' }, { position: 'asc' }, { created_at: 'asc' }],
+      });
+      const remote = await this.shopify.getProductImages(cfg, shopifyProductId);
+      const remoteById = new Map<number, ShopifyImage>(remote.map((r) => [r.id, r]));
+
+      // Variante de Shopify por cada foto: solo la primera foto de cada valor, y cada variante una vez
+      const assigned = new Set<number>();
+      const seenValues = new Set<string>();
+      const desired = local.map((img) => {
+        let vids: number[] = [];
+        if (p.has_variants && img.attribute_value_id && !seenValues.has(img.attribute_value_id)) {
+          seenValues.add(img.attribute_value_id);
+          vids = p.variants
+            .filter((v: any) => v.valueIds.includes(img.attribute_value_id))
+            .map((v: any) => variantIds.get(v.sku))
+            .filter((id: number | undefined): id is number => !!id && !assigned.has(id));
+          vids.forEach((id) => assigned.add(id));
+        }
+        const existing = img.shopify_image_id ? remoteById.get(Number(img.shopify_image_id)) : undefined;
+        return { img, vids, existing };
+      });
+
+      // 1. Borrar primero las fotos nuestras que ya no están en PUNTO 360
+      const keep = new Set(desired.filter((d) => d.existing).map((d) => d.existing!.id));
+      for (const r of remote) {
+        if (!keep.has(r.id) && OWN_IMAGE_RE.test(r.src)) {
+          await this.shopify.deleteProductImage(cfg, shopifyProductId, r.id);
+        }
+      }
+
+      // 2. ¿Cambió el orden de las nuestras? Se compara el orden relativo, no la posición
+      //    exacta, porque las fotos subidas a mano en Shopify también ocupan posiciones
+      const kept = desired.filter((d) => d.existing);
+      const remoteOrder = [...kept].sort((a, b) => a.existing!.position - b.existing!.position);
+      const orderChanged = remoteOrder.some((d, i) => d !== kept[i]);
+
+      // 3. Subir las nuevas y actualizar las que cambiaron
+      for (const [i, d] of desired.entries()) {
+        const position = i + 1;
+        if (!d.existing) {
+          const id = await this.shopify.createProductImage(cfg, shopifyProductId, {
+            src: d.img.url,
+            position,
+            variant_ids: d.vids,
+            alt: p.name,
+          });
+          await this.prisma.product_images.update({
+            where: { id: d.img.id },
+            data: { shopify_image_id: String(id) },
+          });
+          continue;
+        }
+        const sameVariants =
+          d.existing.variant_ids.length === d.vids.length && d.vids.every((v) => d.existing!.variant_ids.includes(v));
+        if (orderChanged || !sameVariants) {
+          await this.shopify.updateProductImage(cfg, shopifyProductId, d.existing.id, { position, variant_ids: d.vids });
+        }
+      }
+    } finally {
+      this.imagesInProgress.delete(p.id);
+    }
   }
 
   /** Producto con el stock resuelto por variante (talla y color) */
@@ -254,6 +367,7 @@ export class ShopifySyncService {
           cost: Number(v.cost_price ?? 0),
           stock: sum(v.stock),
           attributes,
+          valueIds: v.values.map((val) => val.attribute_value_id),
         };
       }),
     };
