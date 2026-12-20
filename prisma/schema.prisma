@@ -99,6 +99,8 @@ model companies {
   shopify_store       String?
   shopify_token       String?
   shopify_location_id String?
+  discount_active     Boolean      @default(false)
+  discount_percent    Decimal      @default(0) @db.Decimal(5, 2)
   branches             branches[]
   categories           categories[]
   customers            customers[]

@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateTenantDto } from './dto/create-tenant.dto';
+import { UpdateDiscountDto } from './dto/update-discount.dto';
 import * as bcrypt from 'bcrypt';
 
 @Injectable()
@@ -125,5 +126,26 @@ export class CompaniesService {
             data: dto,
             select: { id: true, name: true, document_number: true, phone: true, email: true, address: true },
         });
+    }
+
+    /** Descuento manual de toda la tienda: interruptor + porcentaje a nivel empresa */
+    async getDiscount(companyId: string) {
+        const company = await this.prisma.companies.findUnique({
+            where: { id: companyId },
+            select: { discount_active: true, discount_percent: true },
+        });
+        return {
+            active: company?.discount_active ?? false,
+            percent: Number(company?.discount_percent ?? 0),
+        };
+    }
+
+    async updateDiscount(companyId: string, dto: UpdateDiscountDto) {
+        const updated = await this.prisma.companies.update({
+            where: { id: companyId },
+            data: { discount_active: dto.active, discount_percent: dto.percent },
+            select: { discount_active: true, discount_percent: true },
+        });
+        return { active: updated.discount_active, percent: Number(updated.discount_percent) };
     }
 }

@@ -438,6 +438,14 @@ async function run() {
     WHERE NOT EXISTS (SELECT 1 FROM "sale_payments" sp WHERE sp.sale_id = s.id)
   `);
 
+  // Descuento manual de toda la tienda: interruptor + porcentaje a nivel empresa,
+  // activado/desactivado desde el POS (sin fecha de vigencia, lo prende y apaga el cajero).
+  await sql(`
+    ALTER TABLE "companies"
+      ADD COLUMN IF NOT EXISTS "discount_active" BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS "discount_percent" DECIMAL(5, 2) NOT NULL DEFAULT 0
+  `);
+
   // Marcar como verificadas las empresas legacy (sin suscripción TRIAL) para que no queden bloqueadas
   await prisma.$executeRawUnsafe(`
     UPDATE "companies"
