@@ -1,8 +1,9 @@
-import { Controller, Get, Post, Put, Delete, Body, Query, Param } from '@nestjs/common';
+import { Controller, Get, Post, Put, Patch, Delete, Body, Query, Param } from '@nestjs/common';
 import { PurchasesService } from './purchases.service';
 import { CreatePurchaseDto } from './dto/create-purchase.dto';
 import { UpdatePurchaseDto } from './dto/update-purchase.dto';
 import { CreatePayableDto, UpdatePayableDto } from './dto/create-payable.dto';
+import { UpdatePaymentDto } from './dto/update-payment.dto';
 import { ActiveUser } from '../auth/decorators/active-user.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import type { ActiveUserData } from '../auth/interfaces/active-user-data.interface';
@@ -81,5 +82,22 @@ export class PurchasesController {
         @ActiveUser() user: ActiveUserData,
     ) {
         return this.purchasesService.addPayment(id, amount, method, paymentSource, user);
+    }
+
+    @Patch(':id/payments/:paymentId')
+    @Permissions('purchases.edit')
+    updatePayment(
+        @Param('id') id: string,
+        @Param('paymentId') paymentId: string,
+        @Body() dto: UpdatePaymentDto,
+        @ActiveUser() user: ActiveUserData,
+    ) {
+        return this.purchasesService.updatePayment(id, paymentId, dto, user);
+    }
+
+    @Get(':id/payments/:paymentId/audit')
+    @Permissions('purchases.edit')
+    getPaymentAudit(@Param('paymentId') paymentId: string) {
+        return this.purchasesService.getPaymentAudit(paymentId);
     }
 }

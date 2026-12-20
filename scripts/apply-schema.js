@@ -277,6 +277,11 @@ async function run() {
   await sql(`ALTER TABLE "purchase_items" ADD COLUMN IF NOT EXISTS "description" TEXT`);
   await sql(`ALTER TABLE "purchase_payments" ADD COLUMN IF NOT EXISTS "is_historical" BOOLEAN NOT NULL DEFAULT false`);
 
+  // Trazabilidad de pagos a proveedor: origen del pago y enlace al movimiento de caja que generó
+  await sql(`ALTER TABLE "purchase_payments" ADD COLUMN IF NOT EXISTS "payment_source" TEXT`);
+  await sql(`ALTER TABLE "cash_movements" ADD COLUMN IF NOT EXISTS "reference_id" UUID`);
+  await sql(`ALTER TABLE "cash_movements" ADD COLUMN IF NOT EXISTS "reference_type" TEXT`);
+
   // subscriptions: columnas de plan y wompi
   await sql(`ALTER TABLE "subscriptions" ADD COLUMN IF NOT EXISTS "plan" TEXT NOT NULL DEFAULT 'TRIAL'`);
   await sql(`ALTER TABLE "subscriptions" ADD COLUMN IF NOT EXISTS "wompi_transaction_id" TEXT`);

@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreatePurchaseDto } from './dto/create-purchase.dto';
 import { UpdatePurchaseDto } from './dto/update-purchase.dto';
 import { CreatePayableDto, UpdatePayableDto } from './dto/create-payable.dto';
+import { UpdatePaymentDto } from './dto/update-payment.dto';
 import type { ActiveUserData } from '../auth/interfaces/active-user-data.interface';
 
 const purchaseStatus = (total: number, paid: number): string => {
@@ -286,12 +287,13 @@ export class PurchasesService {
                 data: { paid_amount: newPaid, status: status }
             });
 
-            await tx.purchase_payments.create({
+            const payment = await tx.purchase_payments.create({
                 data: {
                     purchase_id: purchaseId,
                     user_id: user.sub,
                     amount: amount,
                     payment_method: method,
+                    payment_source: paymentSource === 'CARTERA' ? 'CARTERA' : 'CASH',
                     notes: 'Abono manual a deuda'
                 }
             });
@@ -307,8 +309,8 @@ export class PurchasesService {
                         type: 'EXPENSE',
                         amount: amount,
                         reason: carteraReason(purchaseRef, method),
-                        reference_id: purchaseId,
-                        reference_type: 'PURCHASE',
+                        reference_id: payment.id,
+                        reference_type: 'PURCHASE_PAYMENT',
                     },
                 });
             } else {
@@ -324,6 +326,8 @@ export class PurchasesService {
                             type: 'EXPENSE',
                             amount: amount,
                             reason: purchaseRef,
+                            reference_id: payment.id,
+                            reference_type: 'PURCHASE_PAYMENT',
                         }
                     });
                 }
@@ -331,6 +335,150 @@ export class PurchasesService {
 
             return updated;
         }, { timeout: 30000 });
+    }
+
+    /**
+     * Editar un pago/abono ya registrado (solo ADMIN / permiso purchases.edit).
+     * Nunca modifica movimientos de caja/cartera ya creados (una caja cerrada queda
+     * congelada tal como se reportó): en vez de eso genera un movimiento de ajuste
+     * nuevo, fechado hoy, por la diferencia (o por el reverso + reaplicación completa
+     * si cambió el origen). Deja registro en audit_logs con los valores antes/después.
+     */
+    async updatePayment(purchaseId: string, paymentId: string, dto: UpdatePaymentDto, user: ActiveUserData) {
+        const branchId = user.branchIds?.[0];
+
+        const payment = await this.prisma.purchase_payments.findFirst({
+            where: { id: paymentId, purchase_id: purchaseId },
+        });
+        if (!payment) throw new NotFoundException('Pago no encontrado');
+
+        const purchase = await this.prisma.purchases.findUnique({
+            where: { id: purchaseId },
+            include: { suppliers: { select: { name: true } } },
+        });
+        if (!purchase) throw new NotFoundException('Compra no encontrada');
+        if (purchase.status === 'CANCELLED') throw new BadRequestException('La compra está anulada.');
+
+        const oldAmount = Number(payment.amount ?? 0);
+        const newAmount = Number(dto.amount);
+        const total = Number(purchase.total);
+        const currentPaid = Number(purchase.paid_amount ?? 0);
+        const newPaid = currentPaid - oldAmount + newAmount;
+
+        if (newPaid > total) throw new BadRequestException('El monto editado supera el total de la factura.');
+        if (newPaid < 0) throw new BadRequestException('El monto editado es inválido.');
+
+        const oldSource = payment.payment_source;
+        const newSource = payment.is_historical ? null : (dto.paymentSource ?? oldSource ?? 'CASH');
+        const purchaseRef = `Compra #${purchaseId.split('-')[0]}${purchase.suppliers?.name ? ` [${purchase.suppliers.name}]` : ''}`;
+        const notes: string[] = [];
+
+        return this.prisma.$transaction(async (tx) => {
+            await tx.purchases.update({
+                where: { id: purchaseId },
+                data: { paid_amount: newPaid, status: purchaseStatus(total, newPaid) },
+            });
+
+            await tx.purchase_payments.update({
+                where: { id: paymentId },
+                data: {
+                    amount: newAmount,
+                    payment_method: dto.method,
+                    ...(payment.is_historical ? {} : { payment_source: newSource }),
+                },
+            });
+
+            if (!payment.is_historical) {
+                const applyCartera = async (type: 'INCOME' | 'EXPENSE', amt: number, label: string) => {
+                    if (amt <= 0) return;
+                    await tx.cartera_movements.create({
+                        data: {
+                            company_id: user.companyId,
+                            branch_id: branchId,
+                            user_id: user.sub,
+                            type,
+                            amount: amt,
+                            reason: carteraReason(label, dto.method),
+                            reference_id: paymentId,
+                            reference_type: 'PURCHASE_PAYMENT_ADJUSTMENT',
+                        },
+                    });
+                };
+
+                const applyCash = async (type: 'INCOME' | 'EXPENSE', amt: number, label: string) => {
+                    if (amt <= 0) return;
+                    const activeSession = await tx.cash_registers.findFirst({
+                        where: { branch_id: branchId, company_id: user.companyId, status: 'OPEN' },
+                    });
+                    if (!activeSession) {
+                        notes.push('No hay caja abierta: el ajuste no quedó registrado en caja.');
+                        return;
+                    }
+                    await tx.cash_movements.create({
+                        data: {
+                            cash_register_id: activeSession.id,
+                            user_id: user.sub,
+                            type,
+                            amount: amt,
+                            reason: label,
+                            reference_id: paymentId,
+                            reference_type: 'PURCHASE_PAYMENT_ADJUSTMENT',
+                        },
+                    });
+                };
+
+                if (oldSource == null) {
+                    // No sabemos de dónde salió el pago original, así que no se puede revertir
+                    // su efecto viejo — pero sí se aplica el monto nuevo en el origen elegido,
+                    // para que quede contabilizado de aquí en adelante.
+                    const label = `Ajuste pago ${purchaseRef} (origen anterior desconocido — se registra en ${newSource === 'CARTERA' ? 'Cartera' : 'Caja'}): ${newAmount}`;
+                    if (newSource === 'CARTERA') await applyCartera('EXPENSE', newAmount, label);
+                    else await applyCash('EXPENSE', newAmount, label);
+                    if (oldAmount > 0) {
+                        notes.push(`El pago original ($${oldAmount}) no tenía origen registrado, así que no se pudo revertir su efecto anterior (si lo tuvo). Revisa que esto no genere doble conteo.`);
+                    }
+                } else if (oldSource === newSource) {
+                    const delta = newAmount - oldAmount;
+                    const label = `Ajuste pago ${purchaseRef}: de ${oldAmount} a ${newAmount}`;
+                    if (delta > 0) {
+                        if (newSource === 'CARTERA') await applyCartera('EXPENSE', delta, label);
+                        else await applyCash('EXPENSE', delta, label);
+                    } else if (delta < 0) {
+                        if (newSource === 'CARTERA') await applyCartera('INCOME', -delta, label);
+                        else await applyCash('INCOME', -delta, label);
+                    }
+                } else {
+                    const revertLabel = `Reversión pago ${purchaseRef} (origen anterior: ${oldSource === 'CARTERA' ? 'Cartera' : 'Caja'}, ${oldAmount})`;
+                    const applyLabel = `Ajuste pago ${purchaseRef} (nuevo origen: ${newSource === 'CARTERA' ? 'Cartera' : 'Caja'}, ${newAmount})`;
+                    if (oldSource === 'CARTERA') await applyCartera('INCOME', oldAmount, revertLabel);
+                    else await applyCash('INCOME', oldAmount, revertLabel);
+
+                    if (newSource === 'CARTERA') await applyCartera('EXPENSE', newAmount, applyLabel);
+                    else await applyCash('EXPENSE', newAmount, applyLabel);
+                }
+            }
+
+            await tx.audit_logs.create({
+                data: {
+                    user_id: user.sub,
+                    action: 'UPDATE_PAYMENT',
+                    entity: 'purchase_payments',
+                    entity_id: paymentId,
+                    old_data: { amount: oldAmount, payment_method: payment.payment_method, payment_source: oldSource },
+                    new_data: { amount: newAmount, payment_method: dto.method, payment_source: newSource },
+                },
+            });
+
+            return { success: true, notes };
+        }, { timeout: 30000 });
+    }
+
+    async getPaymentAudit(paymentId: string) {
+        return this.prisma.audit_logs.findMany({
+            where: { entity: 'purchase_payments', entity_id: paymentId },
+            include: { users: { select: { name: true } } },
+            orderBy: { created_at: 'desc' },
+        });
     }
 
     /**
