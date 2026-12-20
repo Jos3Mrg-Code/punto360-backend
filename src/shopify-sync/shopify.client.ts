@@ -72,7 +72,7 @@ export class ShopifyClient {
   }
 
   async getVariantIndex(cfg: ShopifyConfig) {
-    const index = new Map<string, { productId: number; inventoryItemId: number }>();
+    const index = new Map<string, { productId: number; variantId: number; inventoryItemId: number }>();
     let path: string | null = `products.json?limit=250&fields=id,variants`;
 
     while (path) {
@@ -85,7 +85,7 @@ export class ShopifyClient {
       const data: any = await res.json();
       for (const p of data.products ?? []) {
         for (const v of p.variants ?? []) {
-          if (v.sku) index.set(v.sku, { productId: p.id, inventoryItemId: v.inventory_item_id });
+          if (v.sku) index.set(v.sku, { productId: p.id, variantId: v.id, inventoryItemId: v.inventory_item_id });
         }
       }
 
@@ -112,6 +112,25 @@ export class ShopifyClient {
     await this.request(cfg, `products/${productId}.json`, {
       method: 'PUT',
       body: { product: { id: productId, status } },
+    });
+  }
+
+  /** Precio de venta de una variante ya creada en Shopify */
+  async setVariantPrice(cfg: ShopifyConfig, variantId: number, price: number) {
+    await this.request(cfg, `variants/${variantId}.json`, {
+      method: 'PUT',
+      body: { variant: { id: variantId, price: String(price) } },
+    });
+  }
+
+  /**
+   * Costo de una variante — vive en el Inventory Item, no en la variante.
+   * Es lo que Shopify usa para mostrar margen de ganancia en su admin.
+   */
+  async setInventoryItemCost(cfg: ShopifyConfig, inventoryItemId: number, cost: number) {
+    await this.request(cfg, `inventory_items/${inventoryItemId}.json`, {
+      method: 'PUT',
+      body: { inventory_item: { id: inventoryItemId, cost: String(cost) } },
     });
   }
 }

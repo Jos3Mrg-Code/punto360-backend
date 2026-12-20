@@ -143,13 +143,15 @@ export class ShopifySyncService {
       body: this.buildPayload(p),
     });
 
-    // El stock va variante por variante: es lo único que Shopify no acepta al crear
+    // El stock y el costo van variante por variante: Shopify no los acepta al crear
+    // (el costo vive en el Inventory Item, que solo existe una vez creada la variante)
     for (const sv of created.product?.variants ?? []) {
       if (!sv.inventory_item_id) continue;
       const match = p.has_variants
         ? p.variants.find((v) => v.sku === sv.sku)
-        : { stock: p.stock };
+        : { stock: p.stock, cost: p.cost };
       await this.shopify.setInventory(cfg, sv.inventory_item_id, match?.stock ?? 0);
+      if (match?.cost) await this.shopify.setInventoryItemCost(cfg, sv.inventory_item_id, match.cost);
     }
   }
 
@@ -166,7 +168,7 @@ export class ShopifySyncService {
     await this.shopify.setProductStatus(cfg, index.get(found)!.productId, 'draft');
   }
 
-  /** Actualiza en Shopify el stock de cada variante publicada */
+  /** Actualiza en Shopify el stock, precio y costo de cada variante publicada */
   async syncStock(cfg: ShopifyConfig) {
     const products = await this.prisma.products.findMany({
       where: { company_id: cfg.companyId, is_active: true, is_published: true },
@@ -188,13 +190,15 @@ export class ShopifySyncService {
   private async syncStockOf(cfg: ShopifyConfig, p: any, index: Map<string, any>) {
     let n = 0;
     const rows = p.has_variants
-      ? p.variants.map((v: any) => ({ sku: v.sku, stock: v.stock }))
-      : [{ sku: p.sku, stock: p.stock }];
+      ? p.variants.map((v: any) => ({ sku: v.sku, stock: v.stock, price: v.price, cost: v.cost }))
+      : [{ sku: p.sku, stock: p.stock, price: p.price, cost: p.cost }];
 
     for (const r of rows) {
       const entry = index.get(r.sku);
       if (!entry) continue;
       await this.shopify.setInventory(cfg, entry.inventoryItemId, r.stock);
+      await this.shopify.setVariantPrice(cfg, entry.variantId, r.price);
+      if (r.cost) await this.shopify.setInventoryItemCost(cfg, entry.inventoryItemId, r.cost);
       n++;
     }
     return n;
@@ -234,6 +238,7 @@ export class ShopifySyncService {
       sku: p.sku,
       barcode: p.barcode,
       price: Number(p.sale_price),
+      cost: Number(p.cost_price ?? 0),
       category: p.categories?.name ?? '',
       has_variants: p.has_variants,
       stock: sum(p.stock),
@@ -246,6 +251,7 @@ export class ShopifySyncService {
           sku: v.sku,
           barcode: v.barcode,
           price: Number(v.sale_price),
+          cost: Number(v.cost_price ?? 0),
           stock: sum(v.stock),
           attributes,
         };
