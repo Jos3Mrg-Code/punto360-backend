@@ -6,7 +6,8 @@ import { Public } from '../auth/decorators/public.decorator';
 export class QzSignController {
   constructor(private readonly qzSignService: QzSignService) {}
 
-  @Public()
+  // Requiere sesion: una firma publica permitiria a otros sitios usar QZ Tray
+  // en nombre de PUNTO 360 sin que el usuario vea ningun aviso.
   @Post('sign')
   @HttpCode(200)
   sign(@Body('request') request: string): { signature: string } {
